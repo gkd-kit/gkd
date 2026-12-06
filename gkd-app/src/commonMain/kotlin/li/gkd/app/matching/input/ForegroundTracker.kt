@@ -38,6 +38,7 @@ data class ForegroundCheckpoint(
     val pendingAppReentry: Boolean = false,
     val surfaceCovered: Boolean? = null,
     val surfaceReturn: ForegroundIdentity? = null,
+    val pendingConfirmedNodes: Boolean = false,
 )
 
 /**
@@ -57,6 +58,7 @@ class ForegroundTracker(
     private var task: ForegroundIdentity? = null
     private var reason = ForegroundDecisionReason.Initial
     private var pendingAppReentry = false
+    private var pendingConfirmedNodes = false
     private var surfaceCovered: Boolean? = null
     private var surfaceReturn: ForegroundIdentity? = null
 
@@ -74,6 +76,7 @@ class ForegroundTracker(
             pendingAppReentry,
             surfaceCovered,
             surfaceReturn,
+            pendingConfirmedNodes,
         )
 
     @Synchronized
@@ -90,6 +93,7 @@ class ForegroundTracker(
                 pendingSince = now
                 pendingSource = ForegroundSource.Accessibility
             } else pending = null
+            pendingConfirmedNodes = false
             return decision(ForegroundDecisionReason.SystemSurfaceEntered)
         }
         val returning = task?.takeIf { it.appId != SYSTEM_UI } ?: surfaceReturn
@@ -99,6 +103,7 @@ class ForegroundTracker(
             pending = returning
             pendingSince = now
             pendingSource = ForegroundSource.Accessibility
+            pendingConfirmedNodes = false
         }
         surfaceReturn = null
         return decision(
@@ -146,6 +151,7 @@ class ForegroundTracker(
         confirmed = next
         pending = null
         pendingAppReentry = false
+        pendingConfirmedNodes = false
         if (next.appId != SYSTEM_UI && surfaceCovered != true) surfaceReturn = null
         return decision(
             if (appReentered) ForegroundDecisionReason.AppReentered else confirmation,
@@ -198,7 +204,10 @@ class ForegroundTracker(
             if (
                 sameApp &&
                     pending?.appId?.let { it != value.appId } == true &&
-                    pendingSource != ForegroundSource.Nodes
+                    pendingSource != ForegroundSource.Nodes &&
+                    !pendingConfirmedNodes &&
+                    (pendingSource != ForegroundSource.TaskStack ||
+                        now - pendingSince >= policy.foregroundRetryMillis)
             ) {
                 pendingAppReentry = true
             }
@@ -206,6 +215,15 @@ class ForegroundTracker(
                 pending = value
                 pendingSince = now
                 pendingSource = source
+                pendingConfirmedNodes = false
+            } else if (
+                pending == value &&
+                    !sameApp &&
+                    source == ForegroundSource.Accessibility
+            ) {
+                pendingSince = now
+                pendingSource = source
+                pendingConfirmedNodes = false
             }
             return decision(
                 if (pending == null) ForegroundDecisionReason.Unchanged
@@ -219,6 +237,14 @@ class ForegroundTracker(
         lastNodes = value.appId
         if (lastNodesAt == null || repeated || previousNodes != value.appId) lastNodesAt = now
         val candidate = pending
+        if (
+            surfaceCovered != true &&
+                same &&
+                candidate != null &&
+                candidate.appId != confirmed.appId
+        ) {
+            pendingConfirmedNodes = true
+        }
         // A node associated with a specific window cannot confirm a different pending Activity
         // merely because both windows belong to the same package.
         val knownNodeConflictsWithPendingIdentity =
@@ -236,6 +262,7 @@ class ForegroundTracker(
             ) {
                 pending = null
                 pendingAppReentry = false
+                pendingConfirmedNodes = false
                 return decision(ForegroundDecisionReason.StaleObservationDiscarded)
             }
             return decision(ForegroundDecisionReason.ForegroundConflict)
@@ -273,6 +300,7 @@ class ForegroundTracker(
         ) {
             pending = null
             pendingAppReentry = false
+            pendingConfirmedNodes = false
             return decision(ForegroundDecisionReason.StaleObservationDiscarded)
         }
         return decision(

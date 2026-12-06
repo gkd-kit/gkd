@@ -171,4 +171,89 @@ class ForegroundTrackerTest {
         assertEquals("b", result.confirmed.appId)
         assertNull(result.pending)
     }
+
+    @Test
+    fun transientTaskBounceWhileConfirmedNodesContinueDoesNotTriggerAppReentry() {
+        val splash = ForegroundIdentity("app.splash", "SplashActivity")
+        val chooser = ForegroundIdentity("com.android.intentresolver", "ChooserActivity")
+        val market = ForegroundIdentity("com.example.market", "WebBridgeActivity")
+        val policy = MatchTimingPolicy()
+        val tracker = ForegroundTracker(splash)
+        assertEquals(
+            splash,
+            tracker.observe(ForegroundSource.Nodes, splash, policy, 100).confirmed,
+        )
+
+        // Two transient TaskStack switches occur while the splash window remains the active root.
+        assertEquals(chooser, tracker.observe(ForegroundSource.TaskStack, chooser, policy, 200).pending)
+        assertEquals(
+            ForegroundDecisionReason.ForegroundConflict,
+            tracker.observe(ForegroundSource.Nodes, splash, policy, 212).reason,
+        )
+        assertEquals(
+            ForegroundDecisionReason.ForegroundConflict,
+            tracker.observe(ForegroundSource.Nodes, splash, policy, 305).reason,
+        )
+        assertEquals(
+            splash,
+            tracker.observe(ForegroundSource.TaskStack, splash, policy, 343).pending,
+        )
+        val firstReturn = tracker.observe(ForegroundSource.Nodes, splash, policy, 379)
+        assertFalse(firstReturn.appReentered)
+        assertFalse(firstReturn.changed)
+        assertEquals(ForegroundDecisionReason.NodesConfirmed, firstReturn.reason)
+        assertNull(firstReturn.pending)
+
+        assertEquals(market, tracker.observe(ForegroundSource.TaskStack, market, policy, 662).pending)
+        assertEquals(
+            ForegroundDecisionReason.ForegroundConflict,
+            tracker.observe(ForegroundSource.Nodes, splash, policy, 674).reason,
+        )
+        assertEquals(
+            splash,
+            tracker.observe(ForegroundSource.TaskStack, splash, policy, 755).pending,
+        )
+        val secondReturn = tracker.observe(ForegroundSource.Nodes, splash, policy, 769)
+        assertFalse(secondReturn.appReentered)
+        assertFalse(secondReturn.changed)
+        assertEquals(ForegroundDecisionReason.NodesConfirmed, secondReturn.reason)
+        assertNull(secondReturn.pending)
+    }
+
+    @Test
+    fun briefTaskBounceBelowRetryWindowWithoutNodesDoesNotTriggerAppReentry() {
+        val splash = ForegroundIdentity("app.splash", "SplashActivity")
+        val market = ForegroundIdentity("com.example.market", "WebBridgeActivity")
+        val policy = MatchTimingPolicy()
+        val tracker = ForegroundTracker(splash)
+        tracker.observe(ForegroundSource.Nodes, splash, policy, 100)
+        tracker.observe(ForegroundSource.TaskStack, market, policy, 200)
+        tracker.observe(ForegroundSource.TaskStack, splash, policy, 293)
+        val result = tracker.observe(ForegroundSource.Nodes, splash, policy, 310)
+        assertFalse(result.appReentered)
+        assertFalse(result.changed)
+        assertEquals(ForegroundDecisionReason.NodesConfirmed, result.reason)
+        assertNull(result.pending)
+    }
+
+    @Test
+    fun accessibilityCorroboratingPendingTaskAfterEarlyNodesStillStartsNewVisit() {
+        val app = ForegroundIdentity("video", "Splash")
+        val launcher = ForegroundIdentity("launcher", "Home")
+        val policy = MatchTimingPolicy()
+        val tracker = ForegroundTracker(app)
+        tracker.observe(ForegroundSource.Nodes, app, policy, 100)
+        tracker.observe(ForegroundSource.TaskStack, launcher, policy, 200)
+        // An early root read before the launcher window appears does not disprove a later window event.
+        assertEquals(
+            ForegroundDecisionReason.ForegroundConflict,
+            tracker.observe(ForegroundSource.Nodes, app, policy, 210).reason,
+        )
+        tracker.observe(ForegroundSource.Accessibility, launcher, policy, 250)
+        tracker.observe(ForegroundSource.TaskStack, app, policy, 350)
+        val confirmed = tracker.observe(ForegroundSource.Nodes, app, policy, 360)
+        assertTrue(confirmed.appReentered)
+        assertEquals(ForegroundDecisionReason.AppReentered, confirmed.reason)
+        assertNull(confirmed.pending)
+    }
 }
