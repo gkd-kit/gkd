@@ -576,4 +576,41 @@ class MatchInputsTest {
         )
         assertFalse(queue.isNotEmpty())
     }
+
+    @Test
+    fun transientTaskBounceDoesNotEmitAppReenteredForSameWindow() {
+        val splash = ForegroundIdentity("app.splash", "SplashActivity")
+        val chooser = ForegroundIdentity("com.android.intentresolver", "ChooserActivity")
+        val policy = MatchTimingPolicy()
+        val root = MatchInput.Foreground(ForegroundSource.Nodes, splash, windowId = 22603)
+        val records =
+            listOf(
+                MatchInputRecord(1, 100, null, policy, root),
+                MatchInputRecord(
+                    2,
+                    200,
+                    null,
+                    policy,
+                    MatchInput.Foreground(ForegroundSource.TaskStack, chooser),
+                ),
+                MatchInputRecord(3, 212, null, policy, root),
+                MatchInputRecord(4, 305, null, policy, root),
+                MatchInputRecord(
+                    5,
+                    343,
+                    null,
+                    policy,
+                    MatchInput.Foreground(ForegroundSource.TaskStack, splash),
+                ),
+                MatchInputRecord(6, 379, null, policy, root),
+            )
+        val reducer = MatchInputReducer(splash)
+        val decisions = records.map { reducer.acceptRecord(it) }
+        val confirmed = checkNotNull(decisions.last().foreground)
+        assertEquals(ForegroundDecisionReason.NodesConfirmed, confirmed.reason)
+        assertFalse(confirmed.appReentered)
+        assertFalse(confirmed.changed)
+        assertEquals(splash, confirmed.confirmed)
+        assertEquals(null, confirmed.pending)
+    }
 }
