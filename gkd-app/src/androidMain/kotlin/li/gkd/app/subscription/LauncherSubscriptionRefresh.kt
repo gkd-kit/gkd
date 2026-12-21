@@ -5,20 +5,26 @@ import li.gkd.app.settings.SettingsRepository.settings
 import li.gkd.app.ui.option.UpdateTimeOption
 import li.gkd.app.util.launchLogged
 
+private val refreshLock = Any()
 private var nextUpdateSubsTime = 0L
 private var autoRefreshPending = false
 
 fun refreshSubscriptionsOnLauncher() {
     val interval = settings.value.updateSubsInterval
-    if (interval <= 0 || autoRefreshPending) return
-    val currentTime = System.currentTimeMillis()
-    if (currentTime < nextUpdateSubsTime) return
-    autoRefreshPending = true
+    if (interval <= 0) return
+    val currentTime =
+        synchronized(refreshLock) {
+            val now = System.currentTimeMillis()
+            if (autoRefreshPending || now < nextUpdateSubsTime) return
+            autoRefreshPending = true
+            now
+        }
     appScope.launchLogged {
+        var nextTime: Long? = null
         try {
             val result = SubscriptionRepository.refresh()
             if (result !is SubscriptionResult.Busy) {
-                nextUpdateSubsTime =
+                nextTime =
                     currentTime +
                         if (
                             result is SubscriptionResult.Failure &&
@@ -30,7 +36,12 @@ fun refreshSubscriptionsOnLauncher() {
                         }
             }
         } finally {
-            autoRefreshPending = false
+            synchronized(refreshLock) {
+                if (nextTime != null) {
+                    nextUpdateSubsTime = nextTime
+                }
+                autoRefreshPending = false
+            }
         }
     }
 }

@@ -1,6 +1,8 @@
 package li.gkd.app.matching.input
 
 import android.app.Application
+import android.text.SpannableStringBuilder
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
@@ -53,6 +55,71 @@ class A11yEventTest {
             event.packageName = null
             assertFalse(event.isUseful())
             assertFalse((null as AccessibilityEvent?).isUseful())
+        } finally {
+            event.recycle()
+        }
+    }
+
+    /**
+     * Some ROM launchers (e.g. HyperOS 4 com.miui.home) emit window/content events with a null
+     * className; launcher refresh must still recognize them without weakening the matching filter.
+     */
+    @Test
+    fun launcherRefreshEventsAllowNullClassNameWithoutBypassingMatchingFilter() {
+        val event =
+            AccessibilityEvent.obtain().apply {
+                packageName = "com.miui.home"
+                className = null
+            }
+        try {
+            for (type in listOf(CONTENT_CHANGED, STATE_CHANGED)) {
+                event.eventType = type
+                assertFalse(event.isUseful())
+                assertTrue(event.isLauncherRefreshEvent("com.miui.home"))
+            }
+            event.eventType = STATE_CHANGED
+            event.packageName = SpannableStringBuilder("com.miui.home")
+            assertTrue(event.isLauncherRefreshEvent("com.miui.home"))
+            event.className = "com.miui.home.launcher.Launcher"
+            assertTrue(event.isUseful())
+            assertTrue(event.isLauncherRefreshEvent("com.miui.home"))
+            for (type in
+                listOf(
+                    0,
+                    AccessibilityEvent.TYPE_VIEW_CLICKED,
+                    CONTENT_CHANGED or STATE_CHANGED,
+                    CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED,
+                )) {
+                event.eventType = type
+                assertFalse(event.isLauncherRefreshEvent("com.miui.home"))
+            }
+            event.eventType = STATE_CHANGED
+            assertFalse(event.isLauncherRefreshEvent("other.launcher"))
+            assertFalse(event.isLauncherRefreshEvent(""))
+            event.packageName = ""
+            assertFalse(event.isLauncherRefreshEvent(""))
+            event.packageName = null
+            assertFalse(event.isLauncherRefreshEvent("com.miui.home"))
+            assertFalse((null as AccessibilityEvent?).isLauncherRefreshEvent("com.miui.home"))
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test
+    @Config(sdk = [33])
+    fun launcherRefreshEventsRequireDefaultDisplayOnApi33AndAbove() {
+        val event =
+            AccessibilityEvent.obtain().apply {
+                eventType = STATE_CHANGED
+                packageName = "com.miui.home"
+                className = null
+            }
+        try {
+            Shadow.extract<SourceFailure>(event).displayIdOverride = 1
+            assertFalse(event.isLauncherRefreshEvent("com.miui.home"))
+            Shadow.extract<SourceFailure>(event).displayIdOverride = Display.DEFAULT_DISPLAY
+            assertTrue(event.isLauncherRefreshEvent("com.miui.home"))
         } finally {
             event.recycle()
         }
@@ -154,6 +221,7 @@ class A11yEventTest {
     class SourceFailure : ShadowAccessibilityRecord() {
         var failure: Throwable? = null
         var reads = 0
+        var displayIdOverride: Int? = null
 
         @Implementation
         override fun getSource(): AccessibilityNodeInfo? {
@@ -161,5 +229,8 @@ class A11yEventTest {
             failure?.let { throw it }
             return super.getSource()
         }
+
+        @Implementation(minSdk = 33)
+        fun getDisplayId(): Int = displayIdOverride ?: Display.DEFAULT_DISPLAY
     }
 }
