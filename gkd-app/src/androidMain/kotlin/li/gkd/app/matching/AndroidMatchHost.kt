@@ -47,6 +47,7 @@ import li.gkd.app.matching.input.foregroundRulesFlow
 import li.gkd.app.matching.input.imeAppId
 import li.gkd.app.matching.input.isActivity
 import li.gkd.app.matching.input.isInteractive
+import li.gkd.app.matching.input.isLauncherRefreshEvent
 import li.gkd.app.matching.input.isUseful
 import li.gkd.app.matching.input.lastTriggerTime
 import li.gkd.app.matching.input.launcherAppId
@@ -57,6 +58,7 @@ import li.gkd.app.matching.query.A11yQueryContext
 import li.gkd.app.matching.query.MatchNodeReadUnavailable
 import li.gkd.app.matching.query.RuleQueryNodes
 import li.gkd.app.matching.query.isExpired
+import li.gkd.app.matching.query.isPrimaryDisplay
 import li.gkd.app.matching.query.queryRules
 import li.gkd.app.matching.query.readA11yWindow
 import li.gkd.app.matching.query.setGeneratedTime
@@ -81,7 +83,10 @@ private val diagnosticReadIds = AtomicLong()
 private val diagnosticEventIds = AtomicLong()
 
 private sealed interface ActiveWindowRead {
-    data class Node(val node: AccessibilityNodeInfo) : ActiveWindowRead
+    data class Node(
+        val node: AccessibilityNodeInfo,
+        val primaryDisplay: Boolean,
+    ) : ActiveWindowRead
 
     data class BlockedSystemUi(val windowId: Int) : ActiveWindowRead
 }
@@ -246,6 +251,9 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
             coordinator.diagnostics.entry("event", "service_not_effective")
             return
         }
+        if (event.isLauncherRefreshEvent(launcherAppId)) {
+            refreshSubscriptionsOnLauncher()
+        }
         if (!event.isUseful()) {
             coordinator.diagnostics.entry("event", "event_not_useful")
             return
@@ -259,9 +267,8 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
             )
         val now = monotonicTimeMillis()
         val primaryDisplay = !AndroidTarget.TIRAMISU || event.displayId == Display.DEFAULT_DISPLAY
-        if (primaryDisplay) {
-            if (event.eventType == STATE_CHANGED) captureScreenshotOnEvent(event)
-            if (event.packageName == launcherAppId) refreshSubscriptionsOnLauncher()
+        if (primaryDisplay && event.eventType == STATE_CHANGED) {
+            captureScreenshotOnEvent(event)
         }
         val accepted =
             MatchingRuntime.inputs.acceptAccessibility(
@@ -639,8 +646,17 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
     private var rootRequest: Job? = null
     private var rootRequestPage: Any? = null
 
-    private fun readActiveWindowRoot(): ActiveWindowRead.Node? =
-        service.windowNodeInfo?.setGeneratedTime()?.let { ActiveWindowRead.Node(it) }
+    private fun readActiveWindowRoot(): ActiveWindowRead.Node? {
+        val node = service.windowNodeInfo?.setGeneratedTime() ?: return null
+        val launcher = launcherAppId
+        val primaryDisplay =
+            if (launcher.isNotEmpty() && node.packageName?.toString() == launcher) {
+                node.isPrimaryDisplay()
+            } else {
+                false
+            }
+        return ActiveWindowRead.Node(node, primaryDisplay)
+    }
 
     private fun readRootAroundBlockedSystemUi(eventWindowId: Int?): ActiveWindowRead? {
         val window = service.windowInfos.firstOrNull { it.isActive }
@@ -653,7 +669,11 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
             if (appId == Constants.systemUiAppId) return ActiveWindowRead.BlockedSystemUi(windowId)
             if (appId != null) {
                 window.root?.let {
-                    return ActiveWindowRead.Node(it.setGeneratedTime())
+                    return ActiveWindowRead.Node(
+                        it.setGeneratedTime(),
+                        primaryDisplay =
+                            !AndroidTarget.R || window.displayId == Display.DEFAULT_DISPLAY,
+                    )
                 }
             }
         }
@@ -754,9 +774,9 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
                             coordinator.diagnostics.entry("Root", checkNotNull(error.message))
                             return@launch
                         }
-                    val node =
+                    val (node, primaryDisplay) =
                         when (result) {
-                            is ActiveWindowRead.Node -> result.node
+                            is ActiveWindowRead.Node -> result.node to result.primaryDisplay
                             is ActiveWindowRead.BlockedSystemUi -> {
                                 confirmBlockedSystemUiWindow(page, result.windowId)
                                 return@launch
@@ -766,10 +786,10 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
                                 return@launch
                             }
                         }
-                    val accepted = AndroidForegroundState.withTopActivityLock {
+                    val acceptedAppId = AndroidForegroundState.withTopActivityLock {
                         if (!effective || page !== AndroidForegroundState.currentPage)
-                            return@withTopActivityLock false
-                        val appId = node.packageName?.toString() ?: return@withTopActivityLock false
+                            return@withTopActivityLock null
+                        val appId = node.packageName?.toString() ?: return@withTopActivityLock null
                         val windowId = node.windowId
                         val foreground = AndroidForegroundState.foregroundSnapshot()
                         if (windows.observeRoot(windowId, appId, foreground.confirmed)) {
@@ -778,7 +798,7 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
                         val identity = windows.identity
                         if (identity == null) {
                             recordRejectedWindow("root_read", "window_identity_pending", node)
-                            return@withTopActivityLock false
+                            return@withTopActivityLock null
                         }
                         updateTopActivity(
                             appId,
@@ -796,7 +816,7 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
                             AndroidForegroundState.foregroundPending ||
                                 currentTopActivity.appId != appId
                         )
-                            return@withTopActivityLock false
+                            return@withTopActivityLock null
                         rootNode =
                             observedPageNode(
                                 AndroidForegroundState.currentPage,
@@ -804,10 +824,17 @@ class AndroidMatchHost(private val service: AndroidAutomationSession) {
                                 MatchNodeSource.Root,
                                 reason,
                             )
-                        true
+                        appId
                     }
-                    if (accepted) {
+                    if (acceptedAppId != null) {
                         coordinator.diagnostics.entry("root_read", "root_ready")
+                        if (
+                            primaryDisplay &&
+                                launcherAppId.isNotEmpty() &&
+                                acceptedAppId == launcherAppId
+                        ) {
+                            refreshSubscriptionsOnLauncher()
+                        }
                         startQueryJob()
                     } else {
                         recordRejectedWindow("root_read", "stale_or_mismatched_root", node)

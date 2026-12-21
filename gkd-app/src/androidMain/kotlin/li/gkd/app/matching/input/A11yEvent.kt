@@ -1,9 +1,11 @@
 package li.gkd.app.matching.input
 
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.contracts.contract
 import li.gkd.app.matching.query.setGeneratedTime
+import li.gkd.app.util.AndroidTarget
 import li.gkd.app.util.monotonicTimeMillis
 
 const val STATE_CHANGED = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -27,6 +29,13 @@ fun AccessibilityEvent?.isUseful(): Boolean {
         className != null &&
         (eventType == STATE_CHANGED || eventType == CONTENT_CHANGED))
 }
+
+fun AccessibilityEvent?.isLauncherRefreshEvent(launcherAppId: String): Boolean =
+    this != null &&
+        launcherAppId.isNotEmpty() &&
+        (eventType == STATE_CHANGED || eventType == CONTENT_CHANGED) &&
+        (!AndroidTarget.TIRAMISU || displayId == Display.DEFAULT_DISPLAY) &&
+        packageName?.toString() == launcherAppId
 
 class A11yEvent(
     val key: MatchEventKey,
